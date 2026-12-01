@@ -1,0 +1,9 @@
+{
+  "title": "Spectral Representation I: What Is Self-Supervised Learning Really Learning?",
+  "description": "Many self-supervised learning methods approximate one object, the spectral decomposition of pointwise mutual information, which explains batch-size effects, denoising, and how to read out representations.",
+  "published": "2026-12",
+  "author": {
+    "name": "Bo Dai",
+    "url": "https://bo-dai.github.io/"
+  }
+}

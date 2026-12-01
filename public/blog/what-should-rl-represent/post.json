@@ -1,0 +1,18 @@
+{
+  "title": "Spectral Representation II: What Representation Does Reinforcement Learning Need?",
+  "description": "A spectral decomposition of the transition operator makes Q-functions linear for every policy, which balances modeling, exploration, and planning in reinforcement learning.",
+  "published": "2026-12",
+  "author": {
+    "name": "Bo Dai and Chenxiao Gao"
+  },
+  "authors": [
+    {
+      "name": "Bo Dai",
+      "url": "https://bo-dai.github.io/"
+    },
+    {
+      "name": "Chenxiao Gao",
+      "url": "https://about.gaocx.io/"
+    }
+  ]
+}
