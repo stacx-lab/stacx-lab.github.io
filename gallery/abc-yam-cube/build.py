@@ -23,7 +23,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 SKILL = REPO / '.agents/skills/kinex-session-video/scripts'
 sys.path.insert(0, str(SKILL))
-from render_video import Renderer, LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, field, elapsed_label
+from render_video import (Renderer, LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, field, elapsed_label,
+                          footage_filter, contact_sheet)
 from session_source import run_metadata, result_text, sha256
 
 
@@ -182,7 +183,15 @@ def compile_events(source, edit, timeline):
     return events
 
 
+# The device map's names, top to bottom; None leaves a row empty so that each arm's devices
+# share rows across the two rails.
+YAM_RAILS = dict(left=['camera_261122276272', 'camera_261122276271', 'arm_1', 'gripper_1', 'world'],
+                 right=[None, 'camera_261922276652', 'arm_2', 'gripper_2'])
+
+
 class ReplayRenderer(Renderer):
+    rails = YAM_RAILS
+
     def __init__(self, source, edit, events, timeline):
         self.timeline = timeline
         super().__init__(source, edit, events)
@@ -209,7 +218,8 @@ class ReplayRenderer(Renderer):
 def extract_frames(video, indices, cache, fps, crop=None):
     """Seek only to original frames; no interpolation or generated motion."""
     crop_filter = f'crop={crop[2]}:{crop[3]}:{crop[0]}:{crop[1]},' if crop else ''
-    framing = crop_filter + f'scale={LEFT[2]}:{LEFT[3]}:force_original_aspect_ratio=decrease:flags=lanczos,pad={LEFT[2]}:{LEFT[3]}:(ow-iw)/2:(oh-ih)/2:color=0xf3f0e9'
+    # The recording fills the footage box; a taller one loses the excess equally at top and bottom.
+    framing = crop_filter + footage_filter()
     cache.mkdir(parents=True,exist_ok=True)
     missing = [i for i in sorted(set(indices)) if not (cache/f'{i:06}.png').exists()]
     # One decode pass; select before scaling avoids emitting the full 70-minute
@@ -268,12 +278,11 @@ def main():
     extract_frames(video,[frame_index(t) for t in times],cache,fps)
     def frame(t):return renderer.frame(t,Image.open(cache/f'{frame_index(t):06}.png').convert('RGB'))
     review=sorted(set(edit['review_times']+[edit['poster_time'],0]))
-    sheet=Image.new('RGB',(1920,565*math.ceil(len(review)/2)),BG)
-    for i,t in enumerate(review):
-        f=frame(t);x=i%2*960;y=i//2*565
-        sheet.paste(f.resize((960,540),Image.Resampling.LANCZOS),(x,y))
-        ImageDraw.Draw(sheet).text((x+12,y+543),f'{t:.2f}s / source {timeline.at(t):.2f}s',font=renderer.small,fill='#30362e')
+    samples=[]
+    for t in review:
+        f=frame(t);samples.append((t,f))
         f.save(HERE/f'abc-yam-cube.review-{t:05.2f}.jpg',quality=95)
+    sheet=contact_sheet(samples,renderer.small,lambda t:f'{t:.2f}s / source {timeline.at(t):.2f}s')
     sheet.save(HERE/'abc-yam-cube.contact.jpg',quality=92)
     frame(edit['poster_time']).save(HERE/'abc-yam-cube.poster.jpg',quality=95)
     if not args.preview:

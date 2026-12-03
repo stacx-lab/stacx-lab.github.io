@@ -20,7 +20,7 @@ RECORDING_ROOT = Path('/Users/mahaitong/Dropbox (Harvard University)/projects/ki
 spec = importlib.util.spec_from_file_location('cube_replay', HERE.parent / 'abc-yam-cube/build.py')
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
-from render_video import LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, elapsed_label
+from render_video import LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, elapsed_label, contact_sheet
 from session_source import sha256
 from device_map import paste_device_map
 Timeline, utc = shared.Timeline, shared.utc
@@ -147,20 +147,19 @@ def main():
     def frame(t):
         return renderer.frame(t, Image.open(cache / f'{index(t):06}.png').convert('RGB'))
 
-    sheet = Image.new('RGB', (1440, 425 * math.ceil(len(review) / 2)), BG)
-    for i, t in enumerate(review):
+    samples = []
+    for t in review:
         picture = frame(t)
-        x, y = i % 2 * 720, i // 2 * 425
-        sheet.paste(picture.resize((720, 405)), (x, y))
-        ImageDraw.Draw(sheet).text((x + 8, y + 406), f'{t:.2f}s / source {timeline.at(t):.2f}s', font=renderer.small, fill='#30362e')
+        samples.append((t, picture))
         picture.save(HERE / f'{NAME}.review-{t:06.2f}.jpg', quality=95)
+    sheet = contact_sheet(samples, renderer.small, lambda t: f'{t:.2f}s / source {timeline.at(t):.2f}s')
     sheet.save(HERE / f'{NAME}.contact.jpg', quality=92)
     frame(edit['poster_time']).save(HERE / f'{NAME}.poster.jpg', quality=95)
     if not args.preview:
         master = REPO / f'gallery/.masters/{NAME}.mp4'
         master.parent.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
-            '-s', '1920x1080', '-r', '30', '-i', '-', '-an', '-c:v', 'libx264', '-preset', 'fast',
+            '-s', f'{W}x{H}', '-r', '30', '-i', '-', '-an', '-c:v', 'libx264', '-preset', 'fast',
             '-crf', '19', '-pix_fmt', 'yuv420p', '-threads', '4', '-movflags', '+faststart', str(master)], stdin=subprocess.PIPE)
         try:
             for i in range(round(edit['duration'] * 30)):

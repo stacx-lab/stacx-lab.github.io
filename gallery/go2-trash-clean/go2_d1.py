@@ -173,3 +173,18 @@ def render(size, scale, active, colors, idle, card, k=3):
         'host': A((-0.06, 0.088)),
     }
     return im, anchors
+
+
+# --- the session video's device map (session_layout.DeviceMap) ---
+# Each device's colour; a device's name pill and leader take it while the device is in use.
+COLORS = dict(base='#3F7FD0', arm='#756EE4', gripper='#E8612C', d405='#1E9AA6', d435='#1E9AA6', host='#7A746A')
+IDLE = '#CFC8BA'
+# The names in the map's left and right rails, top to bottom: (device, shown name).
+RAILS = dict(left=[('d405', 'd405 · wrist'), ('gripper', 'gripper'), ('d435', 'd435 · head')],
+             right=[('arm', 'arm · D1'), ('host', 'host compute'), ('base', 'base · Go2')])
+
+
+def drawing(active, height, background='#f3f0e9'):
+    """The drawing at the given height, in the proportions of the first map (340 × 205 px at
+    280 px/m), with each device's anchor in it."""
+    return render((round(340 * height / 205), height), 280 * height / 205, active, COLORS, IDLE, background)

@@ -1,6 +1,6 @@
 """Encode a completed master to staging, validate, then replace published assets."""
 import concurrent.futures, json, shutil, subprocess
-from build import HERE, REPO, sha256
+from build import HERE, REPO, sha256, W, H
 
 def main():
     name='teleavatar-tube-transfer'; master=REPO/f'gallery/.masters/{name}.mp4'
@@ -23,7 +23,7 @@ def main():
     for ext in ['mp4','webm','poster.jpg']: shutil.copy2(stage/f'{name}.{ext}',target/f'{name}.{ext}')
     files={ext:dict(bytes=(target/f'{name}.{ext}').stat().st_size,sha256=sha256(target/f'{name}.{ext}')) for ext in ['mp4','webm','poster.jpg']}
     record=dict(id=name,source=str(master.relative_to(REPO)),source_sha256=sha256(master),source_bytes=master.stat().st_size,
-       mp4_sha256=files['mp4']['sha256'],duration_s=edit['duration'],fps=30,frame_count=n,width=1920,height=1080,playback_rate=1,
+       mp4_sha256=files['mp4']['sha256'],duration_s=edit['duration'],fps=30,frame_count=n,width=W,height=H,playback_rate=1,
        model='gpt-6-astra',effort='high',environment='Real world',robot='TeleAvatar',
        metadata_source='GPT-6-Astra from entry 1; high effort from entry 3 before the user task. Robot display name confirmed by user.',
        source_first_pts_s=0,delivery_first_pts_s=0,files=files,encoder_settings=encoders,

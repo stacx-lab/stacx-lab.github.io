@@ -37,7 +37,7 @@ Top-level properties:
 
 | Property | Meaning |
 | --- | --- |
-| `title`, `subtitle` | Short task title and single metadata subtitle above the footage |
+| `title`, `subtitle` | Short task title and single metadata subtitle, top left of the header row |
 | `robot_label` | Recorded platform name, e.g. `YAM`; builds the subtitle from each event’s recorded model/effort plus environment |
 | `status_overlay` | Optional autonomy label and source-interval activity labels; see presentation schema below |
 | `recording` | Recording filename within the input bundle |
@@ -47,8 +47,9 @@ Top-level properties:
 | `from_start` | Require the first user task at the first recorded source time |
 | `continuous_source` | Reject omitted source intervals between events |
 | `poster_time` | Output time for the poster; use an opening observation (default 0) |
+| `device_map` | Optional drawing of the setup for the header's device map; see below |
 
-Each event needs `entry` (zero-based export entry index), positive `duration`, and a short `status_caption` (or `chapter` fallback) for the footer. `caption` may retain a longer editorial explanation in the edit. These descriptions are not fabricated assistant messages.
+Each event needs `entry` (zero-based export entry index), positive `duration`, and a short `status_caption` (or `chapter` fallback) for the status line. `active_devices` lists the device IDs the call used; the device map lights them while the event's card is the newest. `caption` may retain a longer editorial explanation in the edit. These descriptions are not fabricated assistant messages.
 
 Tool events are the default. Optional selectors:
 
@@ -58,6 +59,18 @@ Tool events are the default. Optional selectors:
 - `code_excerpt`: optional verbatim substring of `code_field`, useful for compact sequences; checked against the original code.
 - `arg_fields`: selected argument dot paths instead of the full argument dictionary.
 - `result_fields`: dot paths into the parsed JSON result, such as `last.gripper.aperture_m`; numeric list indices are supported.
+
+How an event becomes a card (`render_video.session_card`): a Kinex 1.1.4 `exec` call with no selector shows its `description` beside the tool name, then its `python` program (first 10 lines and `… (N more lines)`) or its saved `file` and `args` on one line. With `code_field`, the excerpt shows as a code excerpt. Any other call shows its displayed arguments as compact JSON. The result follows, then the camera observations it returned. Lines longer than 68 columns are cut with an ellipsis.
+
+### Device map
+
+`device_map` draws the setup in the header row, beside the title (`session_layout.DeviceMap`):
+
+- `shapes`: `line` (with `width`), `polygon` and `joint` (with `radius`) shapes in one coordinate space, each with an optional `device` that lights it. The drawing is scaled to the 128 px row and centred.
+- `devices`: each device's `id`, its `anchor` in the drawing, and optionally `leader: false`. The leader runs from the anchor to the device's name.
+- `rails`: the names in the left and right rails, top to bottom, as `{"left": [...], "right": [...]}`. Use `null` for an empty row, so that related devices (an arm, its gripper, its camera) share a row across the two rails. Both rails use the same row pitch and span the header row. Without `rails`, a device's older `label` position places it: x < 200 on the left, ordered by y.
+
+Every device must appear in the rails once. An adapter with its own drawing (the Go2 and TeleAvatar adapters) passes `DeviceMap` a function `drawing(active, height)` returning the image and each device's anchor; an anchor `(x, y, bend_x)` routes its leader through `bend_x`.
 - `result_text`: a verbatim substring of a textual result; checked against the source.
 - `start_clock_entry`, `end_clock_entry`: explicitly reviewed measured-clock anchors; see above.
 - `following_calls`: additional ordered tool calls sharing a measured endpoint, with optional `code_field`/`code_excerpt` and a verbatim `result_text`; see the clock discussion above.
@@ -120,7 +133,7 @@ Use the same layout and evidence rules, with the actual camera recording on the 
 
 The bundled adapter specifically expects a roboenv recording manifest, frame map, and extracted pi-image manifest. It is **not** an automatic synchronizer for an arbitrary external MP4. For different inputs, add a small source adapter or produce an explicit frame map in the same schema from validated clock anchors. If device times are epoch timestamps, normalize them and the external camera times to the same origin before applying the mapper. Do not feed wall-clock seconds directly to a simulation mapping, and do not infer synchronization solely from equal video/session durations.
 
-Preserve the original input bundle and store any derived mapping separately. For different aspect ratios, the renderer letterboxes the footage rather than stretching or cropping away robot motion. Do not use wrist footage as a spectator view without identifying that viewpoint.
+Preserve the original input bundle and store any derived mapping separately. The recording fills the 16:9 footage box (`render_video.footage_filter`): a taller recording loses the excess equally at top and bottom (5% each for 16:10, 12.5% each for 4:3), and a wider one at both sides. Review that the cut keeps the robot and the object in view throughout. If it does not, choose the region with an explicit `recording_crop` before framing (as the xArm and red-cup adapters do); never stretch. Do not use wrist footage as a spectator view without identifying that viewpoint.
 
 ### Cube JSONL/camera adapter
 
@@ -132,7 +145,7 @@ Preserve the original input bundle and store any derived mapping separately. For
 - `status_overlay.activity`: source-time action intervals, independent of which terminal calls are selected. `hold_labels` maps explicit hold reasons to short summaries. `elapsed_time` documents the displayed total and source domain.
 - `source_review.critical_moments`: reviewed physical windows and pacing decisions. Initial/ending source samples alone cannot find all movements or human interventions.
 
-The adapter extracts exact original frames into an ignored cache before composing. Change layout or captions without decoding the entire long source again. Preserve image-to-result hashes, update provenance on rerender, and finish the master before launching delivery encoders. Do not execute the source workspace’s scripts.
+The adapter extracts exact original frames into an ignored cache before composing, already cut to the footage box. Change layout or captions without decoding the entire long source again. Frames cached by an older version, letterboxed into 1088×816, are cut to the box when composed; delete `.cache/frames*` to decode them again at the footage size. Preserve image-to-result hashes, update provenance on rerender, and finish the master before launching delivery encoders. Do not execute the source workspace’s scripts.
 
 ## Font installation
 

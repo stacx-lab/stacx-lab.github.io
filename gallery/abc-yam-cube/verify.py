@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import subprocess
 
-from build import HERE, REPO, Timeline, ReplayRenderer, load, compile_events
+from build import HERE, REPO, Timeline, ReplayRenderer, load, compile_events, W, H
 
 
 def main():
@@ -59,7 +59,7 @@ def main():
              '-count_frames','-show_entries','stream=width,height,nb_read_frames:format=duration',
              '-of','json',str(path)]))
         s = probe['streams'][0]
-        assert (s['width'], s['height'], int(s['nb_read_frames'])) == (1920,1080,round(edit['duration']*30))
+        assert (s['width'], s['height'], int(s['nb_read_frames'])) == (W,H,round(edit['duration']*30))
         assert abs(float(probe['format']['duration'])-edit['duration']) < .001
         data = json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0',
              '-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',str(path)]))
@@ -69,7 +69,7 @@ def main():
         assert max(abs(t-i/30) for i,t in enumerate(normalized)) < .0011
         timestamps.append(dict(file=str(path.relative_to(REPO)),first_pts_s=pts[0],frames=len(pts)))
         subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(path),'-f','null','-'],check=True)
-        print(f"Validated {path.name}: 1080p, {len(pts)} frames, {edit['duration']} seconds, full decode")
+        print(f"Validated {path.name}: {W}×{H}, {len(pts)} frames, {edit['duration']} seconds, full decode")
     (HERE / 'validation.json').write_text(json.dumps(dict(
         timeline='Continuous from source frame zero through solved blue-face-up presentation; every speed boundary, ramp derivative and inverse checked.',
         terminal='No selected tool result or camera image precedes its mapped source result timestamp.',

@@ -1,6 +1,6 @@
 """Validate the source map, evidence timing, labels, and all delivery frames."""
 import json, math, subprocess, sys
-from build import HERE, REPO, Timeline, ReplayRenderer, load, compile_events, sha256, SOURCE
+from build import HERE, REPO, Timeline, ReplayRenderer, load, compile_events, sha256, SOURCE, W, H
 
 def main():
     edit=json.loads((HERE/'edit.json').read_text())
@@ -49,7 +49,7 @@ def main():
         assert parse(shown)==math.floor(sampled[i]+1e-7)
         assert parse(total)==math.floor(edit['end_source_s'])
         # The same shared drawing routine enforces the column width for every label.
-        r.draw_status(Image.new('RGB',(1920,1080)),i/30)
+        r.draw_status(Image.new('RGB',(W,H)),i/30)
     assert 'left_wrist_stereo' in next(e for e in events if e['entry']==178)['active_devices']
     assert {e['entry'] for e in events if e['error']}=={63,100}
     assert all(e['run_metadata']==dict(model='gpt-6-astra',effort='high') for e in events)
@@ -70,7 +70,7 @@ def main():
         streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=codec_type','-of','json',str(path)]))['streams']
         assert all(s['codec_type']=='video' for s in streams), 'Output must contain no audio or data streams'
         s=probe['streams'][0]
-        assert (s['width'],s['height'],int(s['nb_read_frames']))==(1920,1080,n)
+        assert (s['width'],s['height'],int(s['nb_read_frames']))==(W,H,n)
         assert abs(float(probe['format']['duration'])-edit['duration'])<.001
         data=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',str(path)]))
         pts=[float(f['best_effort_timestamp_time']) for f in data['frames']]

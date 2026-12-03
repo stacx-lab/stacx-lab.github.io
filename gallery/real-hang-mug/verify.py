@@ -1,6 +1,6 @@
 """Validate the source map, evidence timing, labels, and all delivery frames."""
 import json, math, subprocess, sys
-from build import HERE, REPO, Timeline, ReplayRenderer, load, compile_events
+from build import HERE, REPO, Timeline, ReplayRenderer, load, compile_events, W, H
 
 def main():
     edit=json.loads((HERE/'edit.json').read_text())
@@ -35,7 +35,7 @@ def main():
         assert parse(shown)==math.floor(sampled[i]+1e-7)
         assert parse(total)==math.floor(edit['end_source_s'])
         # The same shared drawing routine enforces the column width for every label.
-        r.draw_status(Image.new('RGB',(1920,1080)),i/30)
+        r.draw_status(Image.new('RGB',(W,H)),i/30)
     assert events[0]['opening_context'] and math.isclose(events[0]['source_call_s'],4.181,abs_tol=.001)
     assert next(e for e in events if e['entry']==417)['active_devices']==['arm_1']
     assert next(e for e in events if e['entry']==421)['active_devices']==['camera_261122276271']
@@ -48,7 +48,7 @@ def main():
     for path in files:
         probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-count_frames','-show_entries','stream=width,height,nb_read_frames:format=duration','-of','json',str(path)]))
         s=probe['streams'][0]
-        assert (s['width'],s['height'],int(s['nb_read_frames']))==(1920,1080,n)
+        assert (s['width'],s['height'],int(s['nb_read_frames']))==(W,H,n)
         assert abs(float(probe['format']['duration'])-edit['duration'])<.001
         data=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',str(path)]))
         pts=[float(f['best_effort_timestamp_time']) for f in data['frames']]

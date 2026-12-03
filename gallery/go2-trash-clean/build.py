@@ -7,12 +7,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 spec = importlib.util.spec_from_file_location('cube_replay', HERE.parent/'abc-yam-cube/build.py')
 shared = importlib.util.module_from_spec(spec); spec.loader.exec_module(shared)
-from render_video import Renderer, LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, elapsed_label
+from render_video import Renderer, LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, elapsed_label, contact_sheet
+from session_layout import DeviceMap, device_colors
 from session_source import sha256
 import go2_d1
 Timeline = shared.Timeline
 utc = shared.utc
-COLORS = dict(base='#3F7FD0', arm='#756EE4', gripper='#E8612C', d405='#1E9AA6', d435='#1E9AA6', host='#7A746A')
+COLORS = go2_d1.COLORS
 
 def load(root, edit):
     bundle = root / edit['bundle']
@@ -66,20 +67,10 @@ def compile_events(source, edit, timeline):
 
 class ReplayRenderer(shared.ReplayRenderer):
     def __init__(self,*args):
-        self.robots={}
         super().__init__(*args)
+        self.map=DeviceMap(go2_d1.drawing,go2_d1.RAILS,device_colors(COLORS,go2_d1.IDLE),devices=COLORS,name='Go2 + D1')
     def device_map(self,out,event):
-        active=frozenset(event['devices'])
-        if active not in self.robots: self.robots[active]=go2_d1.render((340,205),280,active,COLORS,'#CFC8BA',BG)
-        rob,anchors=self.robots[active]; rx,ry=1170,126
-        out.paste(rob,(rx,ry),rob); d=ImageDraw.Draw(out)
-        d.text((1170,85),'Device map · Go2 + D1',font=self.small,fill='#7a7e76')
-        for n,(dev,name) in enumerate([('base','base · Go2'),('arm','arm · D1'),('gripper','gripper'),('d405','d405 · wrist'),('d435','d435 · head'),('host','host compute')]):
-            x,y=1630,132+n*32; on=dev in active; color=COLORS[dev] if on else '#CFC8BA'
-            d.rounded_rectangle((x,y,1870,y+27),radius=8,fill=color if on else None,outline=color)
-            d.text((x+12,y+3),name,font=self.small,fill='white' if on else '#7a7e76')
-            if on and dev in anchors:
-                ax,ay=anchors[dev];d.line([(x,y+13),(rx+ax+8,y+13),(rx+ax,ry+ay)],fill=color,width=1)
+        self.map.draw(out,event['devices'])
     def status(self,t):
         src=self.timeline.at(t)
         item=next(x for x in self.edit['status_overlay']['activity'] if x['start_source_s']<=src<=x['end_source_s'])
@@ -99,16 +90,17 @@ def main():
     times=review if args.preview else sorted(set(review+[i/30 for i in range(round(edit['duration']*30))]))
     cache=HERE/'.cache/frames'; shared.extract_frames(video,[frame_index(t) for t in times],cache,fps)
     def frame(t): return renderer.frame(t,Image.open(cache/f'{frame_index(t):06}.png').convert('RGB'))
-    sheet=Image.new('RGB',(1440,425*math.ceil(len(review)/2)),BG)
-    for i,t in enumerate(review):
-        f=frame(t);x=i%2*720;y=i//2*425;sheet.paste(f.resize((720,405)),(x,y))
-        ImageDraw.Draw(sheet).text((x+8,y+406),f'{t:.2f}s / source {timeline.at(t):.2f}s',font=renderer.small,fill='#30362e')
-        f.save(HERE/f'go2-trash-clean.review-{t:06.2f}.jpg',quality=95)
+    samples = []
+    for t in review:
+        f = frame(t)
+        samples.append((t, f))
+        f.save(HERE/f'go2-trash-clean.review-{t:06.2f}.jpg', quality=95)
+    sheet = contact_sheet(samples, renderer.small, lambda t: f'{t:.2f}s / source {timeline.at(t):.2f}s')
     sheet.save(HERE/'go2-trash-clean.contact.jpg',quality=92)
     frame(edit['poster_time']).save(HERE/'go2-trash-clean.poster.jpg',quality=95)
     if not args.preview:
         master=REPO/'gallery/.masters/go2-trash-clean.mp4'
-        proc=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s','1920x1080','-r','30','-i','-','-an','-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-threads','4','-movflags','+faststart',str(master)],stdin=subprocess.PIPE)
+        proc=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r','30','-i','-','-an','-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-threads','4','-movflags','+faststart',str(master)],stdin=subprocess.PIPE)
         try:
             for i in range(round(edit['duration']*30)):
                 proc.stdin.write(frame(i/30).tobytes())

@@ -1,26 +1,46 @@
 #!/usr/bin/env python3
-"""Deterministic split-screen replay from an evidence-linked editorial timeline."""
+"""Deterministic split-screen replay from an evidence-linked editorial timeline.
+
+Frames follow session_layout: a 1920×808 grid with the title, subtitle and status line beside a
+compact device map, and the recording beside the session panel, whose cards are drawn as Kinex
+1.1.4 shows its tools. Source-specific adapters subclass Renderer and override state, status,
+card or device_map."""
 import argparse
 import bisect
 import json
 import math
 from pathlib import Path
 import subprocess
-import textwrap
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from session_source import load_source, clocks, run_metadata, source_frame, sha256, result_text
+from session_layout import (W, H, BG, INK, MUTED, RULE, FONTS, RIGHT_X, FOOTAGE_BOX, SESSION_Y, DIVIDER,
+                            TITLE_XY, SUBTITLE_XY, STATUS_X, STATUS_BASELINE, TEAL, SessionPanel, DeviceMap,
+                            cover, edit_drawing, edit_rails, font, stack, wrap)
 
-W, H = 1920, 1080
-LEFT = (40, 124, 1088, 816)
-RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H = 1170, 124, 710, 832
-BG, INK, MUTED = '#f3f0e9', '#30362e', '#7a7e76'
-PENDING, DONE, ERROR = '#e1e6eb', '#deebe1', '#f3ded8'
-FONT_DIR = Path(__file__).resolve().parent.parent / 'assets' / 'fonts'
-MONO = FONT_DIR / 'CommitMono-Regular.ttf'
-MONO_BOLD = FONT_DIR / 'CommitMono-Bold.ttf'
-SANS = FONT_DIR / 'Lato-Regular.ttf'
-BOLD = FONT_DIR / 'Lato-Bold.ttf'
+# Where the recording goes, as (x, y, width, height): every recording frame is decoded to this
+# size, filling it (see footage_filter).
+LEFT = (FOOTAGE_BOX[0], FOOTAGE_BOX[1], FOOTAGE_BOX[2] - FOOTAGE_BOX[0], FOOTAGE_BOX[3] - FOOTAGE_BOX[1])
+SANS, BOLD, MONO, MONO_BOLD = (FONTS[name] for name in ('Lato-Regular', 'Lato-Bold', 'CommitMono-Regular', 'CommitMono-Bold'))
+IMAGE_SIZE = (610, 348)   # camera observations are scaled to fit this, then as the panel needs
+
+
+def footage_filter(width=LEFT[2], height=LEFT[3]):
+    """The FFmpeg filter that fills the footage box from a recording: scaled to cover it and cut
+    equally from both sides of the longer dimension. Check that the cut keeps the action; to
+    choose the region instead, crop the recording first (an adapter's recording_crop)."""
+    return f'scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}'
+
+
+def fit_footage(recording):
+    """A recording frame at the footage size. Frames decoded with footage_filter pass unchanged;
+    any other frame (a letterboxed one from an older cache) is cut to the box's aspect."""
+    size = LEFT[2:]
+    if recording.size == size:
+        return recording
+    crop = recording.crop(cover((0, 0, *recording.size), size))
+    return crop if crop.size == size else crop.resize(size, Image.Resampling.LANCZOS)
+
 
 
 def elapsed_label(elapsed, total):
@@ -95,11 +115,6 @@ def field(value, path):
     for key in path.split('.'):
         value = value[int(key)] if isinstance(value, list) else value[key]
     return value
-
-
-def wrap(text, width=61):
-    return '\n'.join(part for line in text.split('\n') for part in
-                     (textwrap.wrap(line, width, replace_whitespace=False, drop_whitespace=False) or ['']))
 
 
 def compile_events(source, edit):
@@ -232,140 +247,90 @@ def compile_events(source, edit):
     return events
 
 
+def session_card(event, index):
+    """A compiled event as a session_layout card. A Kinex 1.1.4 exec call shows its description,
+    then its program (python) or saved file and arguments; a selected excerpt shows as a code
+    excerpt; other arguments as compact JSON."""
+    card = dict(kind=event['kind'], title=event['title'], ref=f"event {index} (entry {event['entry']})",
+                start=event['start'], duration=event['duration'], error=bool(event.get('error')),
+                typing_fraction=event.get('typing_fraction', .25), result_fraction=event.get('result_fraction', .76))
+    if event['kind'] != 'tool':
+        card['body'] = event['body']
+        return card
+    args = event.get('arguments') or {}
+    excerpt = {'code_field', 'code_lines', 'code_excerpt', 'arg_fields', 'following_calls'} & set(event)
+    if event['title'] == 'exec' and not excerpt and (args.get('python') or args.get('file')):
+        card['subject'] = args.get('description') or ''
+        if args.get('python'):
+            card['code'] = args['python']
+        else:
+            card['file'], card['args'] = args['file'], args.get('args') or {}
+    elif 'code_field' in event:
+        card['subject'], card['code'] = 'code excerpt', event['body']
+    else:
+        try:
+            card['json'] = json.loads(event['body'])
+        except ValueError:
+            card['text'] = event['body']
+    card['result'] = event.get('result', '')
+    card['files'] = event.get('files') or []
+    card['images'] = []
+    for record in event['images']:
+        label = record.get('device_id') or 'image'
+        if record.get('capture_timestamp_s') is not None:
+            label += f" · {record['capture_timestamp_s']:.2f} s"
+        card['images'].append(dict(filename=record['filename'], label=label))
+    return card
+
+
 class Renderer:
+    """Frames on the session_layout grid. Override state, status, card or device_map in an adapter;
+    set `rails` to place the device map's names (else the edit's device_map.rails, else the side
+    and height of each label)."""
+    rails = None
+
     def __init__(self, source, edit, events):
         self.source, self.edit, self.events = source, edit, events
-        self.panel_y = 350 if edit.get('device_map') else RIGHT_Y
-        self.panel_h = RIGHT_H - (self.panel_y - RIGHT_Y)
-        self.font = ImageFont.truetype(MONO, 17)
-        self.tool_font = ImageFont.truetype(MONO_BOLD, 17)
-        self.body_font = ImageFont.truetype(SANS, 22)
-        self.label_font = ImageFont.truetype(BOLD, 18)
-        self.small = ImageFont.truetype(SANS, 17)
-        self.title = ImageFont.truetype(SANS, 42)
-        self.heading = ImageFont.truetype(BOLD, 26)
-        self.status_bold = ImageFont.truetype(BOLD, 20)
-        self.status_mono = ImageFont.truetype(MONO, 18)
-        self.status_text = ImageFont.truetype(SANS, 20)
-        self.complete_cards = {}
+        self.small = font('Lato-Regular', 17)
+        self.title = font('Lato-Regular', 42)
+        self.body_font = font('Lato-Regular', 22)
+        self.status_bold = font('Lato-Bold', 20)
+        self.status_mono = font('CommitMono-Regular', 18)
+        self.status_text = font('Lato-Regular', 20)
         self.images = {}
         for event in events:
             for record in event['images']:
                 path = source['root'] / 'view-images' / record['filename']
                 im = Image.open(path).convert('RGB')
-                im.thumbnail((610, 348), Image.Resampling.LANCZOS)
+                im.thumbnail(IMAGE_SIZE, Image.Resampling.LANCZOS)
                 self.images[record['filename']] = im
+        self.cards = [session_card(e, i) for i, e in enumerate(events)]
+        self.card_of = {id(e): c for e, c in zip(events, self.cards)}
+        # Recorded lines longer than a row are cut with an ellipsis; observations are scaled so
+        # that the newest card meets the panel's bottom edge cleanly.
+        self.session = SessionPanel(self.cards, self.images, strict=False)
+        self.map = None
         self.background = Image.new('RGB', (W, H), BG)
         d = ImageDraw.Draw(self.background)
-        d.text((40, 28), edit['title'], font=self.title, fill=INK)
-        d.text((42, 86), edit['subtitle'], font=self.body_font, fill=MUTED)
-        d.text((RIGHT_X, 34), 'Kinex', font=self.heading, fill=INK)
-        if not edit.get('device_map'):
-            d.text((RIGHT_X, 84), 'Session replay · code, tools & observations', font=self.small, fill=MUTED)
-        d.line((1148, 124, 1148, 1033), fill='#d6d6ce', width=1)
-        d.line((40, 1046, 1880, 1046), fill='#d6d6ce', width=1)
+        d.text(TITLE_XY, edit['title'], font=self.title, fill=INK)
+        d.text(SUBTITLE_XY, edit['subtitle'], font=self.body_font, fill=MUTED)
+        d.line(DIVIDER, fill=RULE, width=1)
 
     def card(self, event, progress=1.0, t=0):
-        finished = progress >= 1
-        cache_key = event['start']
-        if finished and cache_key in self.complete_cards:
-            return self.complete_cards[cache_key]
-        is_tool = event['kind'] == 'tool'
-        typed_at = event.get('typing_fraction', .25)
-        result_at = event.get('result_fraction', .76)
-        done = finished or progress >= result_at
-        text = wrap(event['body'])
-        if not finished:
-            count = min(len(text), int(len(text) * progress / typed_at))
-            text = text[:count]
-        lines = text.split('\n')
-        if len(lines) > 16:
-            raise ValueError(f"Entry {event['entry']}: select a shorter code excerpt ({len(lines)} lines)")
-        result = wrap(event['result']) if done else ''
-        if result and not finished:
-            n = int(len(result) * min(1, (progress - result_at) / max(.01, 1 - result_at)))
-            result = result[:n]
-        result_lines = result.split('\n') if result else []
-        pics = event['images'] if done else []
-        h = 50 + len(lines) * 24 + (len(result_lines) * 24 + 14 if result else 0)
-        h += sum(self.images[r['filename']].height + 29 for r in pics)
-        if h > self.panel_h:
-            raise ValueError(f"Entry {event['entry']}: card exceeds the visible session panel; shorten the excerpt")
-        bg = (ERROR if event['error'] else DONE) if done else PENDING
-        if not is_tool:
-            bg = '#eae7df' if event['kind'] == 'user' else '#faf8f3'
-        im = Image.new('RGB', (RIGHT_W, h + 12), '#faf8f3')
-        d = ImageDraw.Draw(im)
-        d.rectangle((0, 0, RIGHT_W, h), fill=bg)
-        title = event['title']
-        d.text((17, 12), title, font=self.tool_font, fill=INK)
-        if 'code_field' in event:
-            x = 32 + d.textlength(title, font=self.tool_font)
-            d.text((x, 14), 'code excerpt', font=self.small, fill=MUTED)
-        if is_tool:
-            status = 'error' if event['error'] and done else ('done' if done else 'running')
-            d.text((RIGHT_W - 108, 14), status, font=self.small, fill=MUTED)
-            if not done:
-                angle = int(t * 360) % 360
-                d.arc((RIGHT_W - 31, 17, RIGHT_W - 17, 31), angle, angle + 270, fill='#6b7f94', width=2)
-            else:
-                d.ellipse((RIGHT_W - 27, 20, RIGHT_W - 19, 28), fill='#a45d51' if event['error'] else '#5e8262')
-        y = 42
-        for line in lines:
-            color = '#675797' if line.lstrip().startswith(('from ', 'import ', 'return ', 'def ')) else INK
-            d.text((17, y), line, font=self.font, fill=color)
-            y += 24
-        if result:
-            y += 10
-            for line in result_lines:
-                d.text((17, y), line, font=self.font, fill='#53664f' if not event['error'] else '#984c42')
-                y += 24
-        for record in pics:
-            pic = self.images[record['filename']]
-            clock = record.get('capture_timestamp_s')
-            label = record.get('device_id') or 'image'
-            if clock is not None:
-                label += f' · {clock:.2f} s'
-            d.text((17, y + 2), label, font=self.small, fill=MUTED)
-            y += 27
-            im.paste(pic, (17, y))
-            y += pic.height + 2
-        if finished:
-            self.complete_cards[cache_key] = im
-        return im
+        """The event's card at a progress through it, with its trailing gap."""
+        return self.session.card(self.card_of[id(event)], progress, t)
 
     def device_map(self, out, event):
-        """Draw the source-specific setup supplied by the reviewed edit."""
+        """The header's device map drawn from the edit's device_map shapes, lit for the event's
+        active_devices. An adapter with its own drawing overrides this."""
         config = self.edit.get('device_map')
         if not config:
             return
-        d = ImageDraw.Draw(out)
-        active = set(event.get('active_devices', []))
-        ox, oy = RIGHT_X, 80
-        def points(values):
-            return [(ox + x, oy + y) for x, y in values]
-        for shape in config['shapes']:
-            color = '#557f88' if shape.get('device') in active else '#b4b7af'
-            p = points(shape['points'])
-            if shape['kind'] == 'line':
-                d.line(p, fill=color, width=shape.get('width', 3), joint='curve')
-            elif shape['kind'] == 'polygon':
-                d.polygon(p, fill='#e8e8df', outline=color, width=2)
-            elif shape['kind'] == 'joint':
-                x, y = p[0]
-                radius = shape.get('radius', 7)
-                d.ellipse((x-radius, y-radius, x+radius, y+radius), fill=BG, outline=color, width=3)
-        for device in config['devices']:
-            color = '#416e78' if device['id'] in active else '#92978d'
-            fill = '#dce9e7' if device['id'] in active else '#eeede6'
-            x, y = device['label']
-            width = d.textlength(device['id'], font=self.small) + 20
-            anchor = points([device['anchor']])[0]
-            edge = ox+x+width if x < 200 else ox+x
-            if device.get('leader', True):
-                d.line([anchor, (edge, oy+y+14)], fill=color, width=2)
-            d.rounded_rectangle((ox+x, oy+y, ox+x+width, oy+y+29), radius=6, fill=fill)
-            d.text((ox+x+10, oy+y+5), device['id'], font=self.small, fill=color)
+        if self.map is None:
+            self.map = DeviceMap(lambda active, height: edit_drawing(config, active, height),
+                                 self.rails or edit_rails(config), TEAL,
+                                 devices=[d['id'] for d in config['devices']], name=self.edit.get('title', 'device map'))
+        self.map.draw(out, event.get('active_devices', []))
 
     def state(self, t):
         index = min(len(self.events) - 1, bisect.bisect_right([e['start'] for e in self.events], t) - 1)
@@ -388,26 +353,27 @@ class Renderer:
                 elapsed_label(source_time-origin, end-origin), action)
 
     def draw_status(self, frame, t):
+        """The status line, closing the header row: autonomy | elapsed / total | action."""
         draw = ImageDraw.Draw(frame)
         autonomy, elapsed, action = self.status(t)
-        x, baseline = 40, 1005
+        x, baseline = STATUS_X, STATUS_BASELINE
         parts = [(autonomy, self.status_bold, '#444d43'),
                  (elapsed, self.status_mono, '#737b70'),
                  (action, self.status_text, '#737b70')]
-        for i, (text, font, color) in enumerate(parts):
+        for i, (text, font_, color) in enumerate(parts):
             if i:
                 x += 16
                 draw.text((x, baseline), '|', font=self.status_text, fill='#b5baaf', anchor='ls')
                 x += draw.textlength('|', font=self.status_text) + 16
-            draw.text((x, baseline), text, font=font, fill=color, anchor='ls')
-            x += draw.textlength(text, font=font)
-        if x > LEFT[0] + LEFT[2]:
+            draw.text((x, baseline), text, font=font_, fill=color, anchor='ls')
+            x += draw.textlength(text, font=font_)
+        if x > FOOTAGE_BOX[2]:
             raise ValueError('Status line exceeds the recording column; shorten the action description')
 
     def frame(self, t, recording):
         index, event, progress, sim = self.state(t)
         out = self.background.copy()
-        out.paste(recording, LEFT[:2])
+        out.paste(fit_footage(recording), LEFT[:2])
         self.device_map(out, event)
         d = ImageDraw.Draw(out)
         metadata = event['run_metadata']
@@ -417,29 +383,20 @@ class Renderer:
             environment = 'Simulator' if self.source['recording']['clock'] == 'simulation' else self.edit.get('environment', 'not recorded')
             display_model = {'gpt-6-astra': 'GPT-6-Astra'}.get(model, model)
             subtitle = f"{self.edit['robot_label']} × {display_model} · {effort} · {environment}"
-            d.rectangle((40, 80, 1140, 120), fill=BG)
-            d.text((42, 86), subtitle, font=self.body_font, fill=MUTED)
+            d.rectangle((40, SUBTITLE_XY[1] - 6, FOOTAGE_BOX[2], SUBTITLE_XY[1] + 34), fill=BG)
+            d.text(SUBTITLE_XY, subtitle, font=self.body_font, fill=MUTED)
         cards = [self.card(e) for e in self.events[max(0, index - 5):index]]
         cards.append(self.card(event, progress, t))
-        content_h = sum(card.height for card in cards)
-        content = Image.new('RGB', (RIGHT_W, max(self.panel_h, content_h)), '#faf8f3')
-        y = 0
-        for card in cards:
-            content.paste(card, (0, y)); y += card.height
-        # Track the newest content; nothing is blanked between calls.
-        offset = max(0, content_h - self.panel_h)
-        out.paste(content.crop((0, offset, RIGHT_W, offset + self.panel_h)), (RIGHT_X, self.panel_y))
-        d.line((RIGHT_X, 982, RIGHT_X + RIGHT_W, 982), fill='#a3b0c7', width=2)
-        d.text((RIGHT_X + 7, 991), '›', font=self.body_font, fill=INK)
-        d.text((RIGHT_X + 31, 996), 'Kinex session', font=self.small, fill=MUTED)
+        # The newest card stays in view and ends on the recording's bottom edge.
+        out.paste(stack(cards), (RIGHT_X, SESSION_Y))
         self.draw_status(out, t)
         return out
 
 
 class VideoReader:
     def __init__(self, path):
-        self.proc = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', str(path), '-vf',
-                                      f'scale={LEFT[2]}:{LEFT[3]}:force_original_aspect_ratio=decrease:flags=lanczos,pad={LEFT[2]}:{LEFT[3]}:(ow-iw)/2:(oh-ih)/2:color=0xf3f0e9', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '2', '-'], stdout=subprocess.PIPE)
+        self.proc = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', str(path), '-vf', footage_filter(),
+                                      '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '2', '-'], stdout=subprocess.PIPE)
         self.index = -1
         self.image = None
 
@@ -461,6 +418,17 @@ class VideoReader:
         # Drain any buffered frames while FFmpeg finishes its trailer, avoiding
         # an expected early stop being reported as a broken output pipe.
         self.proc.communicate()
+
+
+def contact_sheet(samples, label_font, caption=lambda t: f'{t:.1f}s'):
+    """Frames at half size, two to a row, each captioned beneath."""
+    tile = (W // 2, H // 2)
+    sheet = Image.new('RGB', (W, (tile[1] + 25) * math.ceil(len(samples) / 2)), BG)
+    for i, (t, frame) in enumerate(samples):
+        x, y = (i % 2) * tile[0], (i // 2) * (tile[1] + 25)
+        sheet.paste(frame.resize(tile, Image.Resampling.LANCZOS), (x, y))
+        ImageDraw.Draw(sheet).text((x + 12, y + tile[1] + 3), caption(t), font=label_font, fill=INK)
+    return sheet
 
 
 def main():
@@ -514,25 +482,21 @@ def main():
         reader.close()
         if encoder and encoder.poll() is None:
             encoder.terminate(); encoder.wait()
-    sheet = Image.new('RGB', (960 * 2, 565 * math.ceil(len(samples) / 2)), BG)
-    for i, (t, frame) in enumerate(samples):
-        im = frame.resize((960, 540), Image.Resampling.LANCZOS)
-        x, y = (i % 2) * 960, (i // 2) * 565
-        sheet.paste(im, (x, y))
-        ImageDraw.Draw(sheet).text((x + 12, y + 542), f'{t:.1f}s', font=renderer.small, fill=INK)
-    sheet.save(args.output.with_suffix('.contact.jpg'), quality=92)
+    contact_sheet(samples, renderer.small).save(args.output.with_suffix('.contact.jpg'), quality=92)
     if samples:
         min(samples, key=lambda sample: abs(sample[0] - poster_time))[1].save(args.output.with_suffix('.poster.jpg'), quality=95)
     provenance = dict(schema='kinex/session-video/1', source_session=source['export'].name,
                       source_session_sha256=sha256(source['export']), recording=video.name, recording_sha256=sha256(video),
                       frames_sha256=sha256(source['root'] / 'frames.jsonl'), edit_sha256=sha256(args.edit),
                       duration_s=edit['duration'], fps=args.fps, dimensions=[W, H], source_clock=source['recording']['clock'],
+                      layout=dict(module='session_layout', footage_box=list(FOOTAGE_BOX), footage_filter=footage_filter()),
                       fonts={p.name: sha256(p) for p in [SANS, BOLD, MONO, MONO_BOLD]},
                       notes=['Edited replay, not a live connection. Original public text and tool code excerpts; omitted calls are not replayed.',
                              'Character streaming is reconstructed: the export does not contain token arrival times.',
                              'Video frames mapped through frames.jsonl; explicit piecewise speed maps interpolate measured scene-clock endpoints.',
                              'Provenance speeds are source-clock seconds per output second, not agent wall-clock acceleration; zero denotes a held frame.',
                              'Scene clock holds while code streams. At explicit cuts, both panels jump to the same recorded stage.',
+                             'The recording fills a 16:9 box; a recording of another aspect is cut equally from both sides of its longer dimension.',
                              'Embedded camera images are checksum-verified source bytes, scaled only for layout.',
                              'No source code was executed and no robot or simulator was controlled.'], events=events)
     provenance['device_map'] = edit.get('device_map')

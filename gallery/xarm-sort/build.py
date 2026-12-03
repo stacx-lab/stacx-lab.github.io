@@ -7,7 +7,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 spec = importlib.util.spec_from_file_location('cube_replay', HERE.parent/'abc-yam-cube/build.py')
 shared = importlib.util.module_from_spec(spec); spec.loader.exec_module(shared)
-from render_video import Renderer, LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, elapsed_label
+from render_video import Renderer, LEFT, W, H, BG, SANS, BOLD, MONO, MONO_BOLD, elapsed_label, contact_sheet
 from session_source import sha256
 Timeline = shared.Timeline
 utc = shared.utc
@@ -57,6 +57,7 @@ def compile_events(source,edit,timeline):
     return events
 
 class ReplayRenderer(shared.ReplayRenderer):
+    rails=dict(left=[None,'xarm'],right=['host','third_person_camera','wrist_camera','gripper'])
     def card(self,event,progress=1.0,t=0):
         return super().card(event,1.0 if event["kind"]=="user" else progress,t)
     def status(self,t):
@@ -80,16 +81,17 @@ def main():
     cache=HERE/('.cache/frames-crop-'+'-'.join(map(str,crop)))
     shared.extract_frames(video,[frame_index(t) for t in times],cache,fps,crop=crop)
     def frame(t): return renderer.frame(t,Image.open(cache/f'{frame_index(t):06}.png').convert('RGB'))
-    sheet=Image.new('RGB',(1440,425*math.ceil(len(review)/2)),BG)
-    for i,t in enumerate(review):
-        f=frame(t);x=i%2*720;y=i//2*425;sheet.paste(f.resize((720,405)),(x,y))
-        ImageDraw.Draw(sheet).text((x+8,y+406),f'{t:.2f}s / source {timeline.at(t):.2f}s',font=renderer.small,fill='#30362e')
-        f.save(HERE/f'xarm-sort.review-{t:06.2f}.jpg',quality=95)
+    samples = []
+    for t in review:
+        f = frame(t)
+        samples.append((t, f))
+        f.save(HERE/f'xarm-sort.review-{t:06.2f}.jpg', quality=95)
+    sheet = contact_sheet(samples, renderer.small, lambda t: f'{t:.2f}s / source {timeline.at(t):.2f}s')
     sheet.save(HERE/'xarm-sort.contact.jpg',quality=92)
     frame(edit['poster_time']).save(HERE/'xarm-sort.poster.jpg',quality=95)
     if not args.preview:
         master=REPO/'gallery/.masters/xarm-sort.mp4'
-        proc=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s','1920x1080','-r','30','-i','-','-an','-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-threads','4','-movflags','+faststart',str(master)],stdin=subprocess.PIPE)
+        proc=subprocess.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r','30','-i','-','-an','-c:v','libx264','-preset','fast','-crf','19','-pix_fmt','yuv420p','-threads','4','-movflags','+faststart',str(master)],stdin=subprocess.PIPE)
         try:
             for i in range(round(edit['duration']*30)):
                 proc.stdin.write(frame(i/30).tobytes())
