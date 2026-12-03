@@ -2,6 +2,8 @@
 import Base from '../../layouts/Base.astro';
 import { getPosts, postHref, publicationLabel } from '../../lib/blog';
 const posts = await getPosts();
+// Series prefix such as "Spectral Representation II:" is shown in the accent color, as in the post's own h1.
+const splitSeries = (title: string) => title.match(/^(.+? [IVX]+:)\s(.+)$/);
 ---
 <Base title="Blog" description="Thoughts on AI, ML, agents, robotics, and systems from STACX Lab." section="lab">
   <main id="main" class="wrap blog-index">
@@ -14,7 +16,7 @@ const posts = await getPosts();
       {posts.map((post) => <li>
         <article class="post">
           <div class="meta"><time datetime={post.data.published}>{publicationLabel(post.data.published)}</time>{post.data.author && <span>{post.data.author.name}</span>}</div>
-          <div class="post-summary"><h2><a href={postHref(post)}>{post.data.title}</a></h2>
+          <div class="post-summary"><h2><a href={postHref(post)}>{(() => { const m = splitSeries(post.data.title); return m ? <><span class="series">{m[1]}</span> {m[2]}</> : post.data.title; })()}</a></h2>
           <p>{post.data.description}</p>
           <a class="read" href={postHref(post)} aria-label={`Read ${post.data.title}`}>Read article →</a></div>
         </article>
@@ -32,6 +34,7 @@ const posts = await getPosts();
   .post { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 32px; }
   .meta { display: flex; flex-direction: column; align-items: start; gap: 12px; padding-top: 6px; color: var(--ink-3); font: 12px var(--font-mono); }
   h2 { margin: 0 0 12px; font-size: clamp(22px, 4vw, 30px); line-height: 1.3; letter-spacing: -.02em; }
+  .series { color: var(--accent); }
   h2 a:hover, .read:hover { color: var(--accent-ink); }
   article p { max-width: 62ch; color: var(--ink-2); margin: 0 0 20px; }
   .read { font-size: 14px; color: var(--accent-ink); }
