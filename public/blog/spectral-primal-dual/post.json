@@ -1,0 +1,9 @@
+{
+  "title": "Spectral Representation III: When Spectral Representation Meets Primal-Dual RL",
+  "description": "One spectral decomposition makes both Q-functions and occupancies linear, which turns the DICE saddle point into linear algebra and derives forward-backward representations in closed form.",
+  "published": "2026-12",
+  "author": {
+    "name": "Bo Dai",
+    "url": "https://bo-dai.github.io/"
+  }
+}
